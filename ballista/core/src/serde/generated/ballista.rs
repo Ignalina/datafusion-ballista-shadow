@@ -35,7 +35,7 @@ pub struct LogicalPlanCacheNode {
 pub struct BallistaPhysicalPlanNode {
     #[prost(
         oneof = "ballista_physical_plan_node::PhysicalPlanType",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
     )]
     pub physical_plan_type: ::core::option::Option<
         ballista_physical_plan_node::PhysicalPlanType,
@@ -88,7 +88,34 @@ pub mod ballista_physical_plan_node {
         RuntimeFilter(super::RuntimeFilterExecNode),
         #[prost(message, tag = "21")]
         PartitionIdRepartition(super::PartitionIdRepartitionExecNode),
+        #[prost(message, tag = "22")]
+        RecursiveQuery(super::RecursiveQueryExecNode),
+        #[prost(message, tag = "23")]
+        WorkTable(super::WorkTableExecNode),
     }
+}
+/// DataFusion's RecursiveQueryExec, for a physical plan submitted to the
+/// scheduler. Its two inputs are the static and the recursive term. The
+/// adaptive planner runs it as rounds of stages; it never reaches an executor.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RecursiveQueryExecNode {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub schema: ::core::option::Option<::datafusion_proto_common::Schema>,
+    #[prost(bool, tag = "3")]
+    pub is_distinct: bool,
+}
+/// DataFusion's WorkTableExec: the previous round of the recursive query
+/// `name`, with the columns of `schema`.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WorkTableExecNode {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub schema: ::core::option::Option<::datafusion_proto_common::Schema>,
 }
 /// Build taps and probe filters share the expression/id wire contract. A missing
 /// payload on an apply node means pass-through (timeout or unsupported producer).

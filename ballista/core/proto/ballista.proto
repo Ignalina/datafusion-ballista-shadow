@@ -67,7 +67,25 @@ message BallistaPhysicalPlanNode {
     PipelinedShuffleReaderExecNode pipelined_shuffle_reader = 19;
     RuntimeFilterExecNode runtime_filter = 20;
     PartitionIdRepartitionExecNode partition_id_repartition = 21;
+    RecursiveQueryExecNode recursive_query = 22;
+    WorkTableExecNode work_table = 23;
   }
+}
+
+// DataFusion's RecursiveQueryExec, for a physical plan submitted to the
+// scheduler. Its two inputs are the static and the recursive term. The
+// adaptive planner runs it as rounds of stages; it never reaches an executor.
+message RecursiveQueryExecNode {
+  string name = 1;
+  datafusion_common.Schema schema = 2;
+  bool is_distinct = 3;
+}
+
+// DataFusion's WorkTableExec: the previous round of the recursive query
+// `name`, with the columns of `schema`.
+message WorkTableExecNode {
+  string name = 1;
+  datafusion_common.Schema schema = 2;
 }
 
 // Build taps and probe filters share the expression/id wire contract. A missing

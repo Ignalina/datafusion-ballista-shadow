@@ -95,6 +95,13 @@ pub const BALLISTA_ADAPTIVE_PLANNER_ENABLED: &str = "ballista.planner.adaptive.e
 /// every consumer read the same shuffle output (Spark's `ReuseExchange`).
 pub const BALLISTA_REUSE_EXCHANGE_ENABLED: &str =
     "ballista.planner.reuse_exchange.enabled";
+/// The most rounds the adaptive planner runs a recursive query's recursive
+/// term for, `0` for no limit.
+pub const BALLISTA_RECURSIVE_MAX_ROUNDS: &str = "ballista.planner.recursive.max_rounds";
+/// The name of the counter an operator in the recursive term of a recursive
+/// query adds to, to ask the adaptive planner to end the recursion after the
+/// round it runs in. That round's rows are kept.
+pub const BALLISTA_RECURSIVE_STOP_METRIC: &str = "ballista_recursive_stop";
 /// Configuration key for sort shuffle target batch size in rows.
 pub const BALLISTA_SHUFFLE_SORT_BASED_BATCH_SIZE: &str =
     "ballista.shuffle.sort_based.batch_size";
@@ -387,6 +394,13 @@ static CONFIG_ENTRIES: LazyLock<HashMap<String, ConfigEntry>> = LazyLock::new(||
                          reads the same shuffle output.".to_string(),
                          DataType::Boolean,
                          Some(true.to_string())),
+        ConfigEntry::new(BALLISTA_RECURSIVE_MAX_ROUNDS.to_string(),
+                         "With adaptive query planning, the most rounds a recursive query \
+                         (WITH RECURSIVE) runs its recursive term for. When a recursion \
+                         reaches it, the recursion ends and the query returns the rows of \
+                         the rounds that ran. 0 means no limit.".to_string(),
+                         DataType::UInt64,
+                         Some(0.to_string())),
         ConfigEntry::new(BALLISTA_SHUFFLE_SORT_BASED_BATCH_SIZE.to_string(),
                          "Target batch size in rows for coalescing small batches in sort shuffle".to_string(),
                          DataType::UInt64,
@@ -1032,6 +1046,12 @@ impl BallistaConfig {
     /// Whether the adaptive planner runs a repeated subplan's stage once.
     pub fn reuse_exchange_enabled(&self) -> bool {
         self.get_bool_setting(BALLISTA_REUSE_EXCHANGE_ENABLED)
+    }
+
+    /// The most rounds a recursive query runs its recursive term for, `None`
+    /// for no limit.
+    pub fn recursive_max_rounds(&self) -> Option<usize> {
+        Some(self.get_usize_setting(BALLISTA_RECURSIVE_MAX_ROUNDS)).filter(|&n| n > 0)
     }
 
     /// Returns the target batch size for sort-based shuffle.

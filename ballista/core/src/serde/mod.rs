@@ -27,6 +27,8 @@ use datafusion::common::{DataFusionError, Result};
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::Extension;
 use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_plan::recursive_query::RecursiveQueryExec;
+use datafusion::physical_plan::work_table::WorkTableExec;
 use datafusion::physical_plan::{ExecutionPlan, Partitioning};
 use datafusion_proto::logical_plan::file_formats::{
     ArrowLogicalExtensionCodec, AvroLogicalExtensionCodec, CsvLogicalExtensionCodec,
@@ -1200,6 +1202,30 @@ impl PhysicalExtensionCodec for BallistaPhysicalExtensionCodec {
             }
             // DistributedQuery is only serialized and deserialized in ballista python.
             // It is not supposed to be serialized by native ballista codec.
+            PhysicalPlanType::RecursiveQuery(node) => {
+                let [static_term, recursive_term] = inputs else {
+                    return Err(DataFusionError::Internal(format!(
+                        "RecursiveQueryExec expects 2 inputs, got {}",
+                        inputs.len()
+                    )));
+                };
+                let schema: SchemaRef = Arc::new(convert_required!(node.schema)?);
+                Ok(Arc::new(RecursiveQueryExec::try_new(
+                    node.name.clone(),
+                    schema,
+                    Arc::clone(static_term),
+                    Arc::clone(recursive_term),
+                    node.is_distinct,
+                )?))
+            }
+            PhysicalPlanType::WorkTable(node) => {
+                let schema: SchemaRef = Arc::new(convert_required!(node.schema)?);
+                Ok(Arc::new(WorkTableExec::new(
+                    node.name.clone(),
+                    schema,
+                    None,
+                )?))
+            }
             PhysicalPlanType::DistributedQuery(_) => Err(DataFusionError::Internal(
                 "DistributedQueryExec is only supported by PyBallistaPhysicalExtensionCodec"
                     .to_string(),
@@ -1468,6 +1494,39 @@ impl PhysicalExtensionCodec for BallistaPhysicalExtensionCodec {
                 ))
             })?;
 
+            Ok(())
+        } else if let Some(exec) = node.downcast_ref::<RecursiveQueryExec>() {
+            let proto = protobuf::BallistaPhysicalPlanNode {
+                physical_plan_type: Some(PhysicalPlanType::RecursiveQuery(
+                    protobuf::RecursiveQueryExecNode {
+                        name: exec.name().to_owned(),
+                        schema: Some(exec.schema().as_ref().try_into()?),
+                        is_distinct: exec.is_distinct(),
+                    },
+                )),
+            };
+            proto.encode(buf).map_err(|e| {
+                DataFusionError::Internal(format!(
+                    "failed to encode recursive query execution plan: {e:?}"
+                ))
+            })?;
+            Ok(())
+        } else if let Some(exec) = node.downcast_ref::<WorkTableExec>() {
+            // The schema is the work table's projected one, so it is decoded
+            // without a projection.
+            let proto = protobuf::BallistaPhysicalPlanNode {
+                physical_plan_type: Some(PhysicalPlanType::WorkTable(
+                    protobuf::WorkTableExecNode {
+                        name: exec.name().to_owned(),
+                        schema: Some(exec.schema().as_ref().try_into()?),
+                    },
+                )),
+            };
+            proto.encode(buf).map_err(|e| {
+                DataFusionError::Internal(format!(
+                    "failed to encode work table execution plan: {e:?}"
+                ))
+            })?;
             Ok(())
         } else if let Some(exec) = node.downcast_ref::<ChaosExec>() {
             let proto = protobuf::BallistaPhysicalPlanNode {
@@ -2108,6 +2167,63 @@ mod test {
     /// A stage can read thousands of locations from a handful of executors,
     /// so a reader must write each executor's address once rather than once
     /// per location. A gRPC message limit is what this overruns otherwise.
+    /// A recursive query survives the codec, its work table included, so a
+    /// client can submit it as a physical plan.
+    #[tokio::test]
+    async fn recursive_query_roundtrip() {
+        let ctx = SessionContext::new();
+        let plan = ctx
+            .sql(
+                "WITH RECURSIVE r(n) AS (SELECT 1 AS n UNION ALL \
+                 SELECT n + 1 FROM r WHERE n < 5) SELECT n FROM r",
+            )
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
+        let recursive = find_recursive(&plan).expect("the plan has a RecursiveQueryExec");
+
+        let work_table = find_work_table(recursive.children()[1])
+            .expect("the recursive term reads a work table");
+        let decoded_work_table = roundtrip_plan(Arc::clone(&work_table));
+        let decoded_work_table = decoded_work_table
+            .downcast_ref::<WorkTableExec>()
+            .expect("decodes as WorkTableExec");
+        assert_eq!(decoded_work_table.name(), "r");
+        assert_eq!(decoded_work_table.schema(), work_table.schema());
+
+        let decoded = roundtrip_plan(Arc::clone(&recursive));
+        let decoded = decoded
+            .downcast_ref::<RecursiveQueryExec>()
+            .expect("decodes as RecursiveQueryExec");
+        assert_eq!(decoded.name(), "r");
+        assert!(!decoded.is_distinct());
+        assert_eq!(decoded.schema(), recursive.schema());
+
+        let rows = datafusion::physical_plan::collect(plan, ctx.task_ctx())
+            .await
+            .unwrap()
+            .iter()
+            .map(|batch| batch.num_rows())
+            .sum::<usize>();
+        assert_eq!(rows, 5);
+    }
+
+    fn find_recursive(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+        if plan.is::<RecursiveQueryExec>() {
+            return Some(Arc::clone(plan));
+        }
+        plan.children().into_iter().find_map(find_recursive)
+    }
+
+    fn find_work_table(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+        if plan.is::<WorkTableExec>() {
+            return Some(Arc::clone(plan));
+        }
+        plan.children().into_iter().find_map(find_work_table)
+    }
+
     #[test]
     fn readers_encode_each_executor_once() {
         for plan in readers_on_two_executors() {
