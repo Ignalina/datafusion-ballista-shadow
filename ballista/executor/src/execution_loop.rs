@@ -395,7 +395,15 @@ async fn run_received_task<T: 'static + AsLogicalPlan, U: 'static + AsExecutionP
     let task_context = Arc::new(TaskContext::new(
         Some(task_identity.clone()),
         session_id,
-        session_config,
+        executor.with_task_state(
+            session_config,
+            job_id.as_str(),
+            &task
+                .global_input_partition_ids
+                .iter()
+                .map(|p| *p as usize)
+                .collect::<Vec<_>>(),
+        ),
         task_scalar_functions,
         task_higher_order_functions,
         task_aggregate_functions,

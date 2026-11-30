@@ -414,6 +414,7 @@ impl<T: 'static + AsLogicalPlan, U: 'static + AsExecutionPlan> ExecutorServer<T,
         let stage_id = task.stage_id;
         let stage_attempt_num = task.stage_attempt_num;
         let global_output_partition_ids = task.global_output_partition_ids;
+        let stage_partitions = task.global_input_partition_ids;
         let plan = task.plan;
 
         let key = TaskKey {
@@ -458,7 +459,11 @@ impl<T: 'static + AsLogicalPlan, U: 'static + AsExecutionPlan> ExecutorServer<T,
                     Arc::new(TaskContext::new(
                         Some(task_identity.clone()),
                         task.session_id,
-                        task.session_config,
+                        self.executor.with_task_state(
+                            task.session_config,
+                            job_id.as_str(),
+                            &stage_partitions,
+                        ),
                         function_registry.scalar_functions.clone(),
                         function_registry.higher_order_functions.clone(),
                         function_registry.aggregate_functions.clone(),

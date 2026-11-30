@@ -672,6 +672,10 @@ pub struct TaskDefinition {
     /// identity to shuffle files (with special-casing for plan-level
     /// partitioning resets like SPM and RepartitionExec::Hash).
     pub global_output_partition_ids: Vec<usize>,
+    /// The stage's input partitions this task reads, in slice order: input
+    /// partition `i` of the restricted plan is `global_input_partition_ids[i]`
+    /// of the stage.
+    pub global_input_partition_ids: Vec<usize>,
     /// Vcores this task consumed from the executor's budget at bind time.
     /// Used to scale the task's memory pool so a task claiming N vcores
     /// gets N/total_vcores of the executor's memory budget.

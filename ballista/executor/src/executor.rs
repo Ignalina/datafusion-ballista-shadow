@@ -29,6 +29,7 @@ use ballista_core::JobId;
 use ballista_core::RuntimeProducer;
 use ballista_core::error::BallistaError;
 use ballista_core::execution_plans::PipelinedRegistry;
+use ballista_core::executor_state::ExecutorState;
 use ballista_core::registry::BallistaFunctionRegistry;
 use ballista_core::serde::protobuf::{ExecutorRegistration, ShuffleWritePartition};
 use ballista_core::serde::scheduler::TaskKey;
@@ -120,6 +121,10 @@ pub struct Executor {
     /// The runtime each pipelined job's tasks here share, by job id. See
     /// [`Executor::produce_runtime_for_pipelined_task`].
     pipelined_runtimes: Arc<parking_lot::Mutex<HashMap<String, Weak<RuntimeEnv>>>>,
+
+    /// The state operators keep here between their tasks. See
+    /// [`ExecutorState`].
+    executor_state: Arc<ExecutorState>,
 }
 
 impl Executor {
@@ -173,6 +178,7 @@ impl Executor {
             memory_metrics: None,
             pipelined_registry,
             pipelined_runtimes: Default::default(),
+            executor_state: Default::default(),
         }
     }
     /// Creates new Executor with default `ExecutionEngine`.
@@ -222,6 +228,31 @@ impl Executor {
     ) -> Self {
         self.session_runtime_cache = cache;
         self
+    }
+
+    /// Uses `state` as the store for the state operators keep on this
+    /// executor, such as one with a byte cap. Cloning the `Executor` shares
+    /// the same store.
+    pub fn with_executor_state(mut self, state: Arc<ExecutorState>) -> Self {
+        self.executor_state = state;
+        self
+    }
+
+    /// The state operators keep on this executor between their tasks.
+    pub fn executor_state(&self) -> &Arc<ExecutorState> {
+        &self.executor_state
+    }
+
+    /// `config` for a task of `job_id` that runs the stage partitions
+    /// `partitions`, with the handle its operators reach the executor's
+    /// state through.
+    pub fn with_task_state(
+        &self,
+        config: SessionConfig,
+        job_id: &str,
+        partitions: &[usize],
+    ) -> SessionConfig {
+        config.with_extension(self.executor_state.for_task(job_id, partitions))
     }
 
     /// Attaches (or clears) the executor-wide memory metrics reported in
@@ -367,12 +398,13 @@ impl Executor {
     /// Forgets the pipelined outputs of `job_id`, or of just `stage_ids` when
     /// given, once the scheduler has cleaned the job up. Removing the whole job
     /// also drops the state the execution engine keeps for it, such as cached
-    /// broadcast reads.
+    /// broadcast reads, and the state its operators kept here.
     pub fn remove_pipelined_job_data(&self, job_id: &JobId, stage_ids: &[u32]) {
         if stage_ids.is_empty() {
             self.pipelined_registry.remove_job(job_id);
             self.pipelined_runtimes.lock().remove(job_id.as_str());
             self.execution_engine.remove_job(job_id.as_str());
+            self.executor_state.remove_job(job_id.as_str());
         } else {
             for stage_id in stage_ids {
                 self.pipelined_registry

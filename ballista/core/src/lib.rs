@@ -79,6 +79,9 @@ pub mod error;
 pub mod event_loop;
 /// Physical execution plans for distributed query processing.
 pub mod execution_plans;
+// Documented in the module itself: outer docs here would make rustdoc
+// resolve the module's intra-doc links from this module instead.
+pub mod executor_state;
 /// Extension traits and utilities for DataFusion integration.
 pub mod extension;
 /// Arrow Flight service which proxies partition fetches to executors.

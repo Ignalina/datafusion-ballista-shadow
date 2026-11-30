@@ -90,6 +90,32 @@ pub async fn new_standalone_scheduler_with_builder(
         .ballista_config()
         .standalone_task_scheduling_policy()?;
 
+    let mut scheduler_config = SchedulerConfig::default().with_scheduler_policy(policy);
+
+    if let Some(resolver) = config.ballista_partition_sliceable_resolver() {
+        scheduler_config = scheduler_config.with_partition_sliceable_resolver(resolver);
+    }
+
+    new_standalone_scheduler_with_config(
+        session_builder,
+        config_producer,
+        codec,
+        scheduler_config,
+    )
+    .await
+}
+
+/// Creates a standalone scheduler with custom session builder, config
+/// producer, codec, and scheduler configuration, such as one with an
+/// embedder's [`AdaptiveRules`](crate::state::adaptive::AdaptiveRules).
+pub async fn new_standalone_scheduler_with_config(
+    session_builder: crate::scheduler_server::SessionBuilder,
+    config_producer: ConfigProducer,
+    codec: BallistaCodec,
+    scheduler_config: SchedulerConfig,
+) -> Result<SocketAddr> {
+    let config = config_producer();
+
     // Let the OS assign a random, free port. Bound before the scheduler is
     // built so the scheduler can advertise its real address: push-staged
     // executors report task status to the endpoint each launch names.
@@ -101,12 +127,6 @@ pub async fn new_standalone_scheduler_with_builder(
         BallistaCluster::new_memory(&endpoint, session_builder, config_producer);
 
     let metrics_collector = default_metrics_collector()?;
-
-    let mut scheduler_config = SchedulerConfig::default().with_scheduler_policy(policy);
-
-    if let Some(resolver) = config.ballista_partition_sliceable_resolver() {
-        scheduler_config = scheduler_config.with_partition_sliceable_resolver(resolver);
-    }
 
     let mut scheduler_server: SchedulerServer<LogicalPlanNode, PhysicalPlanNode> =
         SchedulerServer::new(

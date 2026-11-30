@@ -126,6 +126,11 @@ impl Debug for AdaptivePlanner {
 }
 
 impl AdaptivePlanner {
+    /// The embedder's adaptive rules, if any.
+    pub(crate) fn adaptive_rules(&self) -> Option<&Arc<dyn AdaptiveRules>> {
+        self.adaptive_rules.as_ref()
+    }
+
     /// Creates a new `AdaptivePlanner` with the specified physical optimizer rules.
     ///
     /// # Arguments:

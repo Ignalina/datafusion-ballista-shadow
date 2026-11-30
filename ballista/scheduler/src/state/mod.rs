@@ -67,6 +67,8 @@ pub mod executor_manager;
 // resolve the module's intra-doc links from this module instead.
 pub mod pipelined_graph;
 pub(crate) mod pipelined_join_selection;
+// Documented in the module itself.
+pub mod placement;
 /// Session state management.
 pub mod session_manager;
 /// Per-task plan rewriter (restrict scan/shuffle-reader to task's slice).

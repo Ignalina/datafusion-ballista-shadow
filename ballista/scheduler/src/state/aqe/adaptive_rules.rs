@@ -100,4 +100,29 @@ pub trait AdaptiveRules: Debug + Send + Sync {
     ) -> Option<Result<Arc<dyn ExecutionPlan>>> {
         None
     }
+
+    /// The key under which `plan`, a node of a stage, keeps state on the
+    /// executor that runs a partition of it, for the later tasks of the job
+    /// to find (see [`ballista_core::executor_state`]), or `None` if it
+    /// keeps none.
+    ///
+    /// The scheduler binds every task of a partition of a stage with a key
+    /// to the executor the first task of that key and partition ran on, as
+    /// long as that executor is alive. The first key a stage's nodes name
+    /// wins. Kept state is a cache: an operator must give the same rows when
+    /// its state is missing, as it is when a task runs elsewhere.
+    fn executor_state_key(&self, _plan: &dyn ExecutionPlan) -> Option<String> {
+        None
+    }
+
+    /// The executor (by id) that should hold `partition` of the state kept
+    /// under `key`, or `None` to place it where its first task is bound.
+    ///
+    /// A partition not placed yet waits for this executor, so name only
+    /// executors of the cluster; one lost during a job is no longer waited
+    /// for in that job. An embedder that loads a partition's data on a known
+    /// machine uses it to send every job's tasks of that partition there.
+    fn preferred_executor(&self, _key: &str, _partition: usize) -> Option<String> {
+        None
+    }
 }

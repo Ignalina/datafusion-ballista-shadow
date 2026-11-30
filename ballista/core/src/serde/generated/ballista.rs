@@ -1101,6 +1101,11 @@ pub struct TaskId {
     /// memory budget rather than a single per-vcore share.
     #[prost(uint32, tag = "5")]
     pub vcores_consumed: u32,
+    /// The stage's input partitions this task reads, in slice order: position
+    /// i of the restricted plan's input is `global_input_partition_ids\[i\]`.
+    /// Operators that keep state per partition on the executor key it by these.
+    #[prost(uint32, repeated, tag = "6")]
+    pub global_input_partition_ids: ::prost::alloc::vec::Vec<u32>,
 }
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1712,6 +1717,10 @@ pub struct TaskDefinition {
     /// Vcores this task consumed at bind time — see TaskId.vcores_consumed.
     #[prost(uint32, tag = "13")]
     pub vcores_consumed: u32,
+    /// The stage's input partitions this task reads — see
+    /// TaskId.global_input_partition_ids.
+    #[prost(uint32, repeated, tag = "14")]
+    pub global_input_partition_ids: ::prost::alloc::vec::Vec<u32>,
 }
 /// A set of tasks in the same stage
 #[allow(clippy::all)]

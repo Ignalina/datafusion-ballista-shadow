@@ -127,6 +127,13 @@ pub trait ExecutionGraph: Debug {
     /// Returns the session config associated with this job.
     fn session_config(&self) -> Arc<SessionConfig>;
 
+    /// Which executor holds the state an operator keeps for a partition:
+    /// `(state key, partition, executor id)`, sorted. Empty for a job whose
+    /// operators keep no state. See [`crate::state::placement`].
+    fn partition_placement(&self) -> Vec<(String, usize, String)> {
+        vec![]
+    }
+
     /// Returns the current status of the job.
     fn status(&self) -> &JobStatus;
 
