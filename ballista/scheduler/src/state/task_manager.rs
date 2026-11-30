@@ -1141,6 +1141,11 @@ impl<T: 'static + AsLogicalPlan, U: 'static + AsExecutionPlan> TaskManager<T, U>
                 .map(|pid| pid as u32)
                 .collect(),
                 vcores_consumed: task.vcores_consumed,
+                global_input_partition_ids: task
+                    .global_input_partition_ids
+                    .iter()
+                    .map(|pid| *pid as u32)
+                    .collect(),
             };
             Ok(task_definition)
         } else {
@@ -1249,6 +1254,11 @@ impl<T: 'static + AsLogicalPlan, U: 'static + AsExecutionPlan> TaskManager<T, U>
                 .map(|p| p as u32)
                 .collect(),
                 vcores_consumed: task.vcores_consumed,
+                global_input_partition_ids: task
+                    .global_input_partition_ids
+                    .iter()
+                    .map(|p| *p as u32)
+                    .collect(),
             }];
             multi_tasks.push(MultiTaskDefinition {
                 task_ids,

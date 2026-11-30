@@ -624,7 +624,8 @@ fn bind_one(
     } else {
         (budget.vcores as usize).min(cap)
     };
-    let input_partition_ids = running_stage.pending.next_slice(max_partitions);
+    let input_partition_ids =
+        running_stage.take_partitions(max_partitions, &budget.executor_id, is_collapse);
     if input_partition_ids.is_empty() {
         return None;
     }
@@ -787,7 +788,26 @@ async fn bind_tasks_with(
                         schedulable_tasks.push(bound);
                         idx = strategy.advance(idx, budgets.len());
                     }
-                    None => break, // stage's pending is drained
+                    // stage's pending is drained
+                    None if running_stage.pending.is_empty() => break,
+                    // The partitions left are placed on other executors
+                    // (see `RunningStage::placement`): bind them to theirs.
+                    None => {
+                        let Some(other) = (0..budgets.len()).find(|&i| {
+                            budgets[i].vcores > 0
+                                && running_stage.has_partition_for(
+                                    &budgets[i].executor_id,
+                                    stage_has_input_collapse(&running_stage.plan),
+                                )
+                        }) else {
+                            // None of them is here: the stage still has
+                            // pending partitions, so leave it out of this
+                            // pass explicitly.
+                            black_list.push(running_stage.stage_id);
+                            break;
+                        };
+                        idx = other;
+                    }
                 }
             }
         }
@@ -979,6 +999,121 @@ mod test {
             "The result {result:?} is not as expected {expected:?}"
         );
 
+        Ok(())
+    }
+
+    /// A partition placed on an executor, as its operator keeps state there,
+    /// is bound to that executor only; the others go anywhere.
+    #[tokio::test]
+    async fn test_bind_task_follows_partition_placement() -> Result<()> {
+        use crate::state::placement::{SharedPlacement, StagePlacement};
+
+        let mut graph = mock_graph(&"job_a".into(), 8, 8).await?;
+        let placement = SharedPlacement::default();
+        {
+            let mut placed = placement.lock();
+            for partition in 0..4 {
+                placed.place("edges", partition, "executor_1");
+            }
+            placed.place("edges", 7, "executor_3");
+        }
+        let stage = graph.fetch_running_stage(&[]).expect("a running stage");
+        stage.placement = Some(StagePlacement {
+            key: "edges".to_owned(),
+            placement: Arc::clone(&placement),
+            rules: None,
+        });
+        let mut active_jobs = HashMap::new();
+        active_jobs.insert(
+            graph.job_id().to_owned(),
+            JobInfoCache::new(Box::new(graph)),
+        );
+
+        let mut budgets = mock_budgets();
+        let budgets_ref: Vec<&mut AvailableVcores> = budgets.iter_mut().collect();
+        let bound_tasks =
+            bind_task_bias(budgets_ref, Arc::new(active_jobs), |_| false).await;
+
+        let mut bound: HashMap<String, Vec<usize>> = HashMap::new();
+        for (executor_id, task) in &bound_tasks {
+            bound
+                .entry(executor_id.clone())
+                .or_default()
+                .extend(&task.global_input_partition_ids);
+        }
+        bound.values_mut().for_each(|partitions| partitions.sort());
+        // executor_3 (7 vcores) takes every partition not placed elsewhere;
+        // executor_1 (3 vcores) takes 3 of its 4, and the 4th waits for it.
+        assert_eq!(bound["executor_3"], vec![4, 5, 6, 7]);
+        assert_eq!(bound["executor_1"], vec![0, 1, 2]);
+        assert!(!bound.contains_key("executor_2"));
+        // The partitions bound here are placed where they were bound.
+        assert_eq!(placement.lock().holder("edges", 5), Some("executor_3"));
+        Ok(())
+    }
+
+    /// A partition not placed yet goes to the executor the embedder's rules
+    /// prefer for it, and waits for it while that executor has no free vcore.
+    #[tokio::test]
+    async fn test_bind_task_follows_preferred_executor() -> Result<()> {
+        use crate::state::adaptive::AdaptiveRules;
+        use crate::state::placement::{SharedPlacement, StagePlacement};
+
+        /// Partitions 0 to 5 on executor_2, 6 and 7 on executor_1.
+        #[derive(Debug)]
+        struct Prefer;
+        impl AdaptiveRules for Prefer {
+            fn preferred_executor(&self, _key: &str, partition: usize) -> Option<String> {
+                Some(
+                    if partition < 6 {
+                        "executor_2"
+                    } else {
+                        "executor_1"
+                    }
+                    .to_owned(),
+                )
+            }
+        }
+
+        let mut graph = mock_graph(&"job_a".into(), 8, 8).await?;
+        let placement = SharedPlacement::default();
+        let stage = graph.fetch_running_stage(&[]).expect("a running stage");
+        stage.placement = Some(StagePlacement {
+            key: "edges".to_owned(),
+            placement: Arc::clone(&placement),
+            rules: Some(Arc::new(Prefer)),
+        });
+        let mut active_jobs = HashMap::new();
+        active_jobs.insert(
+            graph.job_id().to_owned(),
+            JobInfoCache::new(Box::new(graph)),
+        );
+
+        let mut budgets = mock_budgets();
+        let vcores: HashMap<String, u32> = budgets
+            .iter()
+            .map(|b| (b.executor_id.clone(), b.vcores))
+            .collect();
+        let budgets_ref: Vec<&mut AvailableVcores> = budgets.iter_mut().collect();
+        let bound_tasks =
+            bind_task_bias(budgets_ref, Arc::new(active_jobs), |_| false).await;
+
+        let mut bound: HashMap<String, Vec<usize>> = HashMap::new();
+        for (executor_id, task) in &bound_tasks {
+            bound
+                .entry(executor_id.clone())
+                .or_default()
+                .extend(&task.global_input_partition_ids);
+        }
+        bound.values_mut().for_each(|partitions| partitions.sort());
+        // Nothing goes to executor_3, which no partition prefers.
+        assert!(!bound.contains_key("executor_3"));
+        assert_eq!(bound["executor_1"], vec![6, 7]);
+        // executor_2 takes as many of its six as it has vcores; the rest wait.
+        let on_2 = bound["executor_2"].len();
+        assert_eq!(on_2, 6.min(vcores["executor_2"] as usize));
+        assert!(bound["executor_2"].iter().all(|p| *p < 6));
+        assert_eq!(placement.lock().holder("edges", 6), Some("executor_1"));
         Ok(())
     }
 

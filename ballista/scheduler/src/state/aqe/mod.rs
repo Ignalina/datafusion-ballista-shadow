@@ -29,6 +29,7 @@ use crate::state::execution_graph::{
 use crate::state::execution_stage::{
     RunningStage, external_fetch_failures, external_inputs,
 };
+use crate::state::placement::{SharedPlacement, StagePlacement};
 use crate::state::task_manager::UpdatedStages;
 use ballista_core::JobId;
 use ballista_core::error::BallistaError;
@@ -151,6 +152,9 @@ pub(crate) struct AdaptiveExecutionGraph {
     session_config: Arc<SessionConfig>,
     /// Logical plan as a human-readable string, captured at submission time.
     logical_plan: Option<String>,
+    /// Which executor holds the state an operator keeps for a partition, for
+    /// the life of the job. See [`crate::state::placement`].
+    placement: SharedPlacement,
 }
 
 /// What the scheduler, rather than the job's session, adds to planning a job
@@ -317,11 +321,33 @@ impl AdaptiveExecutionGraph {
             failed_stage_attempts: HashMap::new(),
             session_config,
             logical_plan,
+            placement: SharedPlacement::default(),
         })
     }
 }
 
 impl AdaptiveExecutionGraph {
+    /// How a stage running `plan` keeps state on executors: under the first
+    /// key the embedder's rules name for a node of it, if any.
+    fn stage_placement(&self, plan: &Arc<dyn ExecutionPlan>) -> Option<StagePlacement> {
+        let rules = self.planner.adaptive_rules()?;
+        let mut key = None;
+        plan.apply(|node| {
+            key = rules.executor_state_key(node.as_ref());
+            Ok(if key.is_some() {
+                TreeNodeRecursion::Stop
+            } else {
+                TreeNodeRecursion::Continue
+            })
+        })
+        .ok()?;
+        Some(StagePlacement {
+            key: key?,
+            placement: Arc::clone(&self.placement),
+            rules: Some(Arc::clone(rules)),
+        })
+    }
+
     fn create_resolved_stage(
         session_config: Arc<SessionConfig>,
         stage: AdaptiveStageInfo,
@@ -915,6 +941,10 @@ impl ExecutionGraph for AdaptiveExecutionGraph {
         self.session_config.clone()
     }
 
+    fn partition_placement(&self) -> Vec<(String, usize, String)> {
+        self.placement.lock().entries()
+    }
+
     fn status(&self) -> &JobStatus {
         &self.status
     }
@@ -965,7 +995,9 @@ impl ExecutionGraph for AdaptiveExecutionGraph {
             .values()
             .filter_map(|stage| {
                 if let ExecutionStage::Resolved(resolved_stage) = stage {
-                    Some(resolved_stage.to_running())
+                    let mut running = resolved_stage.to_running();
+                    running.placement = self.stage_placement(&running.plan);
+                    Some(running)
                 } else {
                     None
                 }
@@ -1440,6 +1472,13 @@ impl ExecutionGraph for AdaptiveExecutionGraph {
         &mut self,
         executor_id: &str,
     ) -> ballista_core::error::Result<(HashSet<usize>, Vec<RunningTaskInfo>)> {
+        let forgotten = self.placement.lock().forget_executor(executor_id);
+        if forgotten > 0 {
+            info!(
+                "Job {}: forgot the {forgotten} partition(s) whose state lost executor {executor_id} held",
+                self.job_id
+            );
+        }
         let mut reset = HashSet::new();
         let mut tasks_to_cancel = vec![];
         loop {
@@ -1672,13 +1711,21 @@ impl ExecutionGraph for AdaptiveExecutionGraph {
         if let Some(id) = ready_id {
             self.prepare_runtime_filters(id);
         }
+        // The partitions left are placed on other executors, which take them.
+        if let Some(ExecutionStage::Running(stage)) =
+            ready_id.and_then(|id| self.stages.get(&id))
+            && !stage.pending.is_empty()
+            && !stage.has_partition_for(executor_id, false)
+        {
+            return Ok(None);
+        }
         let mut next_task = ready_id.and_then(|id| self.stages.get_mut(&id).map(|stage| (id, stage))).map(|(stage_id, stage)| {
             if let ExecutionStage::Running(stage) = stage {
                 use ballista_core::serde::scheduler::TaskKey;
 
                 // pop_next_task hands out a single-partition task — the
                 // bind path sized to `exec.vcores` lives in cluster/mod.rs.
-                let input_partition_ids = stage.pending.next_slice(1);
+                let input_partition_ids = stage.take_partitions(1, executor_id, false);
                 if input_partition_ids.is_empty() {
                     return Err(BallistaError::Internal(format!(
                         "Error getting next task for job {job_id}: Stage {stage_id} is ready but has no pending tasks"

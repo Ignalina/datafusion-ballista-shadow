@@ -523,6 +523,11 @@ pub fn get_task_definition<T: 'static + AsLogicalPlan, U: 'static + AsExecutionP
         stage_id,
         stage_attempt_num,
         global_output_partition_ids,
+        global_input_partition_ids: task
+            .global_input_partition_ids
+            .iter()
+            .map(|pid| *pid as usize)
+            .collect(),
         vcores_consumed: task.vcores_consumed,
         plan,
         launch_time,
@@ -594,6 +599,11 @@ pub fn get_task_definition_vec<
                 stage_attempt_num,
                 global_output_partition_ids: task_id
                     .global_output_partition_ids
+                    .iter()
+                    .map(|pid| *pid as usize)
+                    .collect(),
+                global_input_partition_ids: task_id
+                    .global_input_partition_ids
                     .iter()
                     .map(|pid| *pid as usize)
                     .collect(),

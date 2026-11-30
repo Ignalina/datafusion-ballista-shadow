@@ -52,6 +52,7 @@ use ballista_core::serde::scheduler::PartitionLocation;
 use ballista_core::utils::collect_plan_metrics;
 
 use crate::display::DisplayableBallistaExecutionPlan;
+use crate::state::placement::StagePlacement;
 
 /// A stage in the ExecutionGraph representing a set of tasks that can be executed concurrently.
 ///
@@ -267,6 +268,10 @@ pub struct RunningStage {
     /// Prefix-merged in global partition order to seed a downstream
     /// `PrefixMergeExec`; dropped when the stage transitions to Successful.
     pub window_state_reports: Vec<TaskWindowState>,
+    /// Where the state its operator keeps for each partition lives, when it
+    /// keeps state on executors: a partition placed on an executor is bound
+    /// only to that executor. See [`crate::state::placement`].
+    pub placement: Option<StagePlacement>,
 }
 
 /// If a stage finishes successfully, its task statuses and metrics will be finalized
@@ -364,6 +369,31 @@ impl PendingPartitions {
     pub fn next_slice(&mut self, max: usize) -> Vec<usize> {
         let take = max.min(self.queue.len());
         self.queue.drain(..take).collect()
+    }
+
+    /// Take up to `max` partitions for which `may_take` holds, in queue
+    /// order, leaving the others where they are.
+    pub fn next_slice_where(
+        &mut self,
+        max: usize,
+        mut may_take: impl FnMut(usize) -> bool,
+    ) -> Vec<usize> {
+        let mut taken = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        for partition in self.queue.drain(..) {
+            if taken.len() < max && may_take(partition) {
+                taken.push(partition);
+            } else {
+                kept.push_back(partition);
+            }
+        }
+        self.queue = kept;
+        taken
+    }
+
+    /// The partitions waiting to be scheduled, next first.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.queue.iter().copied()
     }
 
     /// Push failed partitions to the front of the queue so the next bind
@@ -716,6 +746,52 @@ impl RunningStage {
             session_config,
             runtime_stats_reports: Vec::new(),
             window_state_reports: Vec::new(),
+            placement: None,
+        }
+    }
+
+    /// The input partitions for the next task on `executor_id`, at most
+    /// `max`: partitions placed on another executor are left for it. With
+    /// `whole`, as a stage that collapses its input into one task asks, every
+    /// pending partition goes to one task, on the executor they are placed on
+    /// (see [`StagePlacement::may_run_whole_on`]). The partitions taken are
+    /// placed on `executor_id`.
+    pub fn take_partitions(
+        &mut self,
+        max: usize,
+        executor_id: &str,
+        whole: bool,
+    ) -> Vec<usize> {
+        let Some(placement) = self.placement.as_ref() else {
+            return self.pending.next_slice(max);
+        };
+        let partitions = if whole {
+            if !placement.may_run_whole_on(self.pending.iter(), executor_id) {
+                return vec![];
+            }
+            self.pending.next_slice(max)
+        } else {
+            self.pending.next_slice_where(max, |partition| {
+                placement.may_run_on(partition, executor_id)
+            })
+        };
+        placement.place(&partitions, executor_id);
+        partitions
+    }
+
+    /// Whether a partition of this stage may run on `executor_id` now; with
+    /// `whole` (see [`Self::take_partitions`]), whether its one task may.
+    pub fn has_partition_for(&self, executor_id: &str, whole: bool) -> bool {
+        match &self.placement {
+            Some(_) if self.pending.is_empty() => false,
+            Some(placement) if whole => {
+                placement.may_run_whole_on(self.pending.iter(), executor_id)
+            }
+            Some(placement) => self
+                .pending
+                .iter()
+                .any(|partition| placement.may_run_on(partition, executor_id)),
+            None => !self.pending.is_empty(),
         }
     }
 
@@ -1389,6 +1465,7 @@ impl SuccessfulStage {
             // Merged-cut logging fires per-attempt on final success.
             runtime_stats_reports: Vec::new(),
             window_state_reports: Vec::new(),
+            placement: None,
         }
     }
 

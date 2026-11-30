@@ -774,6 +774,10 @@ message TaskId {
   // multi-partition task claiming N vcores gets N/total of the executor's
   // memory budget rather than a single per-vcore share.
   uint32 vcores_consumed = 5;
+  // The stage's input partitions this task reads, in slice order: position
+  // i of the restricted plan's input is `global_input_partition_ids[i]`.
+  // Operators that keep state per partition on the executor key it by these.
+  repeated uint32 global_input_partition_ids = 6;
 }
 
 message PartitionStats {
@@ -1176,6 +1180,9 @@ message TaskDefinition {
   repeated uint32 global_output_partition_ids = 12;
   // Vcores this task consumed at bind time — see TaskId.vcores_consumed.
   uint32 vcores_consumed = 13;
+  // The stage's input partitions this task reads — see
+  // TaskId.global_input_partition_ids.
+  repeated uint32 global_input_partition_ids = 14;
 }
 
 // A set of tasks in the same stage
