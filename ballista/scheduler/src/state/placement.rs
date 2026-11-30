@@ -25,12 +25,12 @@
 //! and task binding sends the later tasks of that partition there.
 //!
 //! The scheduler decides which stages keep state by asking the embedder's
-//! [`AdaptiveRules::executor_state_key`](crate::state::adaptive::AdaptiveRules::executor_state_key)
+//! [`AdaptiveRules::executor_state_key`]
 //! about the stage's plan. A stage it names no key for is bound as before.
 //!
 //! An embedder that knows where its partitions' state should live (a
 //! partition of a graph loaded on one machine, say) names that executor with
-//! [`AdaptiveRules::preferred_executor`](crate::state::adaptive::AdaptiveRules::preferred_executor):
+//! [`AdaptiveRules::preferred_executor`]:
 //! a partition not placed yet then waits for it, and is placed there.
 //!
 //! The placement is advice: a partition whose executor was lost is forgotten
