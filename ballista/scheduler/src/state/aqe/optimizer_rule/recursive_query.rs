@@ -338,8 +338,6 @@ fn anti_join(
     )?))
 }
 
-/// `recursive_term` with its `WorkTableExec` named `name` reading `input`,
-/// the previous round, projected to the columns the work table read.
 /// Whether `plan` reads the work table `name`.
 fn reads_work_table(plan: &Arc<dyn ExecutionPlan>, name: &str) -> bool {
     plan.exists(|node| {
@@ -350,6 +348,8 @@ fn reads_work_table(plan: &Arc<dyn ExecutionPlan>, name: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// `recursive_term` with its `WorkTableExec` named `name` reading `input`,
+/// the previous round, projected to the columns the work table read.
 fn with_work_table_input(
     recursive_term: &Arc<dyn ExecutionPlan>,
     name: &str,
