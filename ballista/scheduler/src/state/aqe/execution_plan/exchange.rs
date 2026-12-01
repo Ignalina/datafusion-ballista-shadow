@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::recursive::FinishedStageExec;
 use ballista_core::execution_plans::{
     CoalescePlan, SkewJoinPlan, stats_for_partition, stats_for_partitions,
 };
@@ -383,6 +384,32 @@ impl ExchangeExec {
             canonical.range_repartition_routing.clone(),
             canonical.broadcast,
             self.inactive_stage,
+        )
+    }
+
+    /// Another reader of this exchange's stage, with its own `plan_id`, for
+    /// a consumer placed after the stage was planned, such as the next round
+    /// of a recursive query reading the round before.
+    ///
+    /// The reader stands on a [`FinishedStageExec`] in place of the stage's
+    /// plan, so such readers don't nest every stage they follow. It declares
+    /// the stage's output partitioning as its own, so it doesn't pass on an
+    /// order requirement: a sort the plan above needs goes above it, not into
+    /// the stage that has run.
+    pub(crate) fn reader(&self, plan_id: usize) -> Self {
+        let finished: Arc<dyn ExecutionPlan> =
+            Arc::new(FinishedStageExec::new(Arc::clone(self.input.properties())));
+        Self::new_with_details(
+            finished,
+            Some(self.properties.partitioning.clone()),
+            plan_id,
+            self.stage_id.clone(),
+            self.shuffle_partitions.clone(),
+            self.column_statistics.clone(),
+            Arc::new(Mutex::new(None)),
+            self.range_repartition_routing.clone(),
+            self.broadcast,
+            false,
         )
     }
 

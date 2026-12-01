@@ -20,14 +20,14 @@ use crate::physical_optimizer::filter_pushdown::FilterPushdown;
 use crate::state::aqe::adapter::BallistaAdapter;
 use crate::state::aqe::adaptive_rules::AdaptiveRules;
 use crate::state::aqe::execution_plan::{
-    AdaptiveDatafusionExec, ExchangeExec, RangeRepartitionRouting,
+    AdaptiveDatafusionExec, AdaptiveRecursiveExec, ExchangeExec, RangeRepartitionRouting,
 };
 use crate::state::aqe::optimizer_rule::chaos_exec::ChaosCreatingRule;
 use crate::state::aqe::optimizer_rule::{
     CoalescePartitionsRule, DelayJoinSelectionRule, DemoteUnsafeBroadcastJoinRule,
     DistributedExchangeRule, NormalizeInterleaveRule, OptimizeSkewedJoinRule,
     ParallelWindowRule, PinSubmittedShufflesRule, PrefixWindowRule,
-    PropagateEmptyExecRule, SelectJoinRule,
+    PropagateEmptyExecRule, RecursiveQueryRule, SelectJoinRule,
 };
 use crate::state::aqe::plan_change_log::{Pass, PlanChangeLog};
 use crate::state::aqe::reuse_exchange::{ReuseKey, reuse_key};
@@ -472,6 +472,25 @@ impl AdaptivePlanner {
         })
     }
 
+    /// Ends each recursion whose current round holds stage `stage_id` once
+    /// that round has finished, as an operator in the stage asked to stop
+    /// (see [`ballista_core::config::BALLISTA_RECURSIVE_STOP_METRIC`]).
+    /// Returns how many recursions were asked.
+    pub fn request_recursion_stop(&self, stage_id: usize) -> usize {
+        let mut asked = 0;
+        let _ = self.plan.apply(|node| {
+            if let Some(recursion) = node.downcast_ref::<AdaptiveRecursiveExec>()
+                && let Some(round) = recursion.rounds().last()
+                && holds_stage(round, stage_id)
+            {
+                recursion.request_stop();
+                asked += 1;
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        asked
+    }
+
     /// Save the given partition list and the stage's per-column output
     /// statistics on the stage's ExchangeExec, and trigger a replan.
     pub fn resolve_stage_partitions(
@@ -815,16 +834,20 @@ impl AdaptivePlanner {
         plan_id_generator: Arc<AtomicUsize>,
         replan_rules: Vec<PhysicalOptimizerRuleRef>,
     ) -> Vec<PhysicalOptimizerRuleRef> {
-        let mut physical_optimizers: Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> =
-            vec![];
-
-        // Must run first: the rules below rewrite union branches independently,
-        // which an InterleaveExec cannot survive. EnforceDistribution re-forms
-        // the interleave later in this same chain when it is still valid.
-        physical_optimizers.push(Arc::new(NormalizeInterleaveRule::default()));
-
-        // changing plan before other built in optimizers kick in
-        physical_optimizers.push(Arc::new(PropagateEmptyExecRule::default()));
+        let mut physical_optimizers: Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> = vec![
+            // Must run first: the rules below rewrite union branches independently,
+            // which an InterleaveExec cannot survive. EnforceDistribution re-forms
+            // the interleave later in this same chain when it is still valid.
+            Arc::new(NormalizeInterleaveRule::default()),
+            // changing plan before other built in optimizers kick in
+            Arc::new(PropagateEmptyExecRule::default()),
+            // Runs a recursive query's rounds as stages: decides, once a round's
+            // stage has finished, whether the recursion ends or plans its next
+            // round. After empty-stage elimination, which may have turned the
+            // last round into an empty node, and before the rules below, so they
+            // place the new round's stages before the plan is searched for stages.
+            Arc::new(RecursiveQueryRule::new(plan_id_generator.clone())),
+        ];
 
         // select actual join implementation based on current runtime information
         physical_optimizers
@@ -990,6 +1013,22 @@ pub(crate) struct AdaptiveStageInfo {
 /// Identifies a reader of a stage in the plan: its plan id and stage handle.
 fn reader_key(exchange: &ExchangeExec) -> (usize, *const ()) {
     (exchange.plan_id(), exchange.stage_handle())
+}
+
+/// Whether `plan` holds the exchange that launched stage `stage_id`.
+fn holds_stage(plan: &Arc<dyn ExecutionPlan>, stage_id: usize) -> bool {
+    let mut found = false;
+    let _ = plan.apply(|node| {
+        found |= node
+            .downcast_ref::<ExchangeExec>()
+            .is_some_and(|exchange| exchange.stage_id() == Some(stage_id));
+        Ok(if found {
+            TreeNodeRecursion::Stop
+        } else {
+            TreeNodeRecursion::Continue
+        })
+    });
+    found
 }
 
 /// How many exchanges `plan` has.

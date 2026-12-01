@@ -31,6 +31,7 @@ use crate::state::execution_stage::{
 };
 use crate::state::task_manager::UpdatedStages;
 use ballista_core::JobId;
+use ballista_core::config::BALLISTA_RECURSIVE_STOP_METRIC;
 use ballista_core::error::BallistaError;
 use ballista_core::execution_plans::{
     PartitionedBoundedWindowAggExec, PrefixMergeExec, RangeFilterExec, cut_partitions,
@@ -535,6 +536,28 @@ impl AdaptiveExecutionGraph {
         Ok(())
     }
 
+    /// Asks the recursion that runs stage `stage_id` to end after its
+    /// current round, when an operator of the stage counted
+    /// [`BALLISTA_RECURSIVE_STOP_METRIC`].
+    fn request_recursion_stop(&self, stage_id: usize) {
+        let Some(ExecutionStage::Running(stage)) = self.stages.get(&stage_id) else {
+            return;
+        };
+        let asked = stage.stage_metrics.as_ref().is_some_and(|metrics| {
+            metrics.iter().any(|set| {
+                set.sum_by_name(BALLISTA_RECURSIVE_STOP_METRIC)
+                    .is_some_and(|value| value.as_usize() > 0)
+            })
+        });
+        if asked {
+            let recursions = self.planner.request_recursion_stop(stage_id);
+            debug!(
+                "Job {}: stage {stage_id} asked to end the recursion it runs in ({recursions} found)",
+                self.job_id
+            );
+        }
+    }
+
     /// Return the set of stage ids the replan cancelled
     fn update_stage_progress(
         &mut self,
@@ -555,6 +578,7 @@ impl AdaptiveExecutionGraph {
                 return Ok(HashSet::new());
             }
             self.resolve_prefix_merge_state(stage_id)?;
+            self.request_recursion_stop(stage_id);
             let partitions = self.planner.take_stage_output_partitions(stage_id)?;
 
             let maybe_stage = self.stages.get(&stage_id);

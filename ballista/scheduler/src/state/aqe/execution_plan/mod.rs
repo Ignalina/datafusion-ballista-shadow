@@ -33,11 +33,16 @@
 //! - `AdaptiveDatafusionExec`: Wrapper used by AQE to mark a plan as
 //!   adaptive and to carry mutable state such as `is_final` and resolved
 //!   shuffle metadata.
+//! - `AdaptiveRecursiveExec`: A recursive query whose rounds run as stages,
+//!   holding the rounds that have run and the recursive term to plan the
+//!   next one from.
 
 mod adaptive;
 mod dynamic_join;
 mod exchange;
+mod recursive;
 
 pub use adaptive::*;
 pub use dynamic_join::*;
 pub use exchange::*;
+pub use recursive::*;
